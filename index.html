@@ -174,13 +174,15 @@ const SIZE_CHART_URL = 'jersey-size-chart.png';
 /* ================= DIAGNOSTICS (silent event log so lost orders can be found) ================= */
 let SID='';
 try{ SID = sessionStorage.getItem('obl_sid') || (Math.random().toString(36).slice(2)+Date.now().toString(36)); sessionStorage.setItem('obl_sid',SID); }catch(e){ SID = Math.random().toString(36).slice(2); }
+let VID='';
+try{ VID = localStorage.getItem('obl_vid') || (Math.random().toString(36).slice(2)+Date.now().toString(36)); localStorage.setItem('obl_vid',VID); }catch(e){ VID = SID; }
 let _errCount=0;
 function logEvent(stage, x){
   try{
     if(typeof me!=='undefined' && me) return;            // don't log admin activity
     x = x || {};
     sbPublic.from('order_attempts').insert({
-      session_id:SID, stage, attempt_id:x.attempt_id||null, error:(x.error||'').toString().slice(0,500)||null,
+      session_id:SID, visitor_id:VID, referrer:(stage==='visit'?(document.referrer||'').slice(0,300):null)||null, stage, attempt_id:x.attempt_id||null, error:(x.error||'').toString().slice(0,500)||null,
       user_agent:(navigator.userAgent||'').slice(0,300), name:x.name||null, phone:x.phone||null, email:x.email||null,
       cart:x.cart||null, page:(location.pathname||'/').slice(0,100)
     }).then(()=>{}, ()=>{});
@@ -905,7 +907,7 @@ function renderDiag(){
   const ev=diagEvents, now=Date.now();
   const within=(ms)=>ev.filter(e=>now-new Date(e.created_at).getTime()<ms);
   const funnel=(list)=>{ const c=st=>list.filter(e=>e.stage===st).length;
-    return { visits:new Set(list.filter(e=>e.stage==='visit').map(e=>e.session_id)).size, add:c('add_to_cart'), cart:c('view_cart'), click:c('place_click'), ok:c('success'), fail:c('failed'), val:c('validation_error'), js:c('js_error') }; };
+    return { people:new Set(list.filter(e=>e.visitor_id||e.stage==='visit').map(e=>e.visitor_id||e.session_id)).size, visits:new Set(list.filter(e=>e.stage==='visit').map(e=>e.session_id)).size, add:c('add_to_cart'), cart:c('view_cart'), click:c('place_click'), ok:c('success'), fail:c('failed'), val:c('validation_error'), js:c('js_error') }; };
   const f24=funnel(within(86400000)), f7=funnel(ev);
   const lost=lostAttempts();
   const problems=ev.filter(e=>['failed','js_error','validation_error'].includes(e.stage)).slice(0,40);
@@ -922,11 +924,16 @@ function renderDiag(){
     :`<div class="panel" style="border:2px solid #1f9d55;background:#f0fbf4;"><strong>&#10003; No lost orders.</strong> <span class="hint">Every Place Order click in the last 7 days has a saved order.</span></div>`}
   <div class="panel"><h3 style="margin-top:0;">Funnel</h3>
     <table style="min-width:0"><thead><tr><th></th><th style="text-align:right;">Last 24 hours</th><th style="text-align:right;">Last 7 days</th></tr></thead><tbody>
-      ${row('Visitors (unique sessions)',f24.visits,f7.visits)}${row('Items added to cart',f24.add,f7.add)}${row('Opened the cart',f24.cart,f7.cart)}
+      ${row('<strong>Unique visitors</strong> (different people/devices)',f24.people,f7.people)}${row('Visits (sessions)',f24.visits,f7.visits)}${row('Items added to cart',f24.add,f7.add)}${row('Opened the cart',f24.cart,f7.cart)}
       ${row('Pressed Place Order',f24.click,f7.click)}${row('<strong>Order saved</strong>',f24.ok,f7.ok)}
       ${row('<span style="color:#a80000">Order failed</span>',f24.fail,f7.fail)}${row('Form errors (missing/invalid info)',f24.val,f7.val)}${row('Page errors',f24.js,f7.js)}
     </tbody></table>
     <div class="hint">Many visitors but few "Added to cart" means people aren't getting as far as ordering. Added to cart but no "Opened the cart" suggests they don't find the Cart tab. "Pressed Place Order" without "Order saved" is a failure.</div></div>
+  <div class="panel"><h3 style="margin-top:0;">Visitors per day</h3>
+    ${(()=>{ const days={}; ev.forEach(e=>{ if(e.stage!=='visit') return; const d=new Date(e.created_at).toLocaleDateString('en-CA',{weekday:'short',month:'short',day:'numeric'}); (days[d]=days[d]||{v:new Set(),s:new Set()}); days[d].v.add(e.visitor_id||e.session_id); days[d].s.add(e.session_id); });
+      const keys=Object.keys(days); return keys.length?`<table style="min-width:0"><thead><tr><th>Day</th><th style="text-align:right;">Unique visitors</th><th style="text-align:right;">Visits</th></tr></thead><tbody>${keys.map(k=>`<tr><td>${k}</td><td style="text-align:right;">${days[k].v.size}</td><td style="text-align:right;">${days[k].s.size}</td></tr>`).join('')}</tbody></table>`:'<div class="hint">No visits recorded yet.</div>'; })()}
+    ${(()=>{ const src={}; ev.filter(e=>e.stage==='visit').forEach(e=>{ let k='Direct / unknown'; try{ if(e.referrer) k=new URL(e.referrer).hostname.replace(/^www\./,''); }catch(x){} if(/FB_IAB|FBAN/.test(e.user_agent||'')) k=(k==='Direct / unknown'?'':k+' · ')+'Facebook app'; (src[k]=src[k]||new Set()).add(e.visitor_id||e.session_id); });
+      const ks=Object.keys(src); return ks.length?`<h3 style="margin:16px 0 6px;">Where they came from</h3><table style="min-width:0"><tbody>${ks.sort((a,b)=>src[b].size-src[a].size).map(k=>`<tr><td>${esc(k)}</td><td style="text-align:right;">${src[k].size}</td></tr>`).join('')}</tbody></table>`:''; })()}</div>
   <div class="panel"><h3 style="margin-top:0;">Problems (${problems.length})</h3>
     ${problems.length?`<div class="table-scroll"><table style="min-width:600px"><thead><tr><th>When</th><th>Type</th><th>Detail</th><th>Device</th><th>Who</th></tr></thead><tbody>
     ${problems.map(e=>`<tr><td style="white-space:nowrap;">${new Date(e.created_at).toLocaleString('en-CA',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</td><td><span class="tag ${e.stage==='failed'?'warn':'dark'}">${e.stage}</span></td><td>${esc(e.error||'')}</td><td>${esc(deviceOf(e.user_agent))}</td><td>${esc(e.name||'')}</td></tr>`).join('')}</tbody></table></div>`:'<div class="hint">None.</div>'}</div>
