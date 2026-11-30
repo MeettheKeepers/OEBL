@@ -323,7 +323,7 @@ function setCat(c){ shopCat=c; draft={}; stickMenuOpen=false; render(); }
 function dsync(){ document.querySelectorAll('[data-d]').forEach(el=>{ draft[el.dataset.d]=el.value; }); }
 function dchange(field){
   dsync();
-  const resets = shopCat==='Sticks' ? { brand:['model','hand','curve','flex'], model:['hand','curve','flex'], hand:['curve','flex'], curve:['flex'] }
+  const resets = shopCat==='Sticks' ? { model:['hand','curve','flex'], hand:['curve','flex'], curve:['flex'] }
                : shopCat==='Gloves' ? { model:['color','size'], color:['size'] } : {};
   if(resets[field]) resets[field].forEach(k=>draft[k]='');
   render();
@@ -350,11 +350,10 @@ function stickBuilder(){
   const curves = m && d.hand ? Object.keys(m[d.hand]) : [];
   const flexes = m && d.hand && d.curve ? m[d.hand][d.curve] : [];
   return `<h3 style="margin-top:0;">Hockey Stick — ${money(PRICES.Sticks)} each</h3><div class="grid cols-3">
-    ${dsel('brand','Brand',STICK_BRANDS,'Select brand')}
     <div class="field"><label>Stick</label><div class="cs">
       <input type="hidden" data-d="model" value="${esc(d.model||'')}">
-      <button type="button" class="cs-btn" ${d.brand?'':'disabled'} onclick="toggleStickMenu(event)"><span>${esc(d.model||'Select stick')}</span><span>&#9662;</span></button>
-      ${stickMenuOpen?`<div class="cs-list">${Object.keys(STICK_CATALOG).filter(k=>STICK_BRAND_OF[k]===d.brand).map(k=>`<button type="button" class="cs-item ${d.model===k?'sel':''}" onclick="pickStick('${k}')">${esc(k)}</button>`).join('')}</div>`:''}
+      <button type="button" class="cs-btn" onclick="toggleStickMenu(event)"><span>${esc(d.model||'Select stick')}</span><span>&#9662;</span></button>
+      ${stickMenuOpen?`<div class="cs-list">${Object.keys(STICK_CATALOG).map(k=>`<button type="button" class="cs-item ${d.model===k?'sel':''}" onclick="pickStick('${k}')">${esc(k)}</button>`).join('')}</div>`:''}
     </div></div>
     ${dsel('hand','Hand',m?Object.keys(m):[],'Select hand',!m)}
     ${dsel('curve','Curve',curves,'Select curve',!curves.length)}
@@ -380,7 +379,7 @@ function jerseyBuilder(){
 function pickStyle(id){ dsync(); draft.style=id; render(); }
 function gloveBuilder(){
   const d=draft, colors = d.model ? Object.keys(GLOVE_CATALOG[d.model]) : [], sizes = d.model && d.color ? GLOVE_CATALOG[d.model][d.color] : [];
-  return `<h3 style="margin-top:0;">Bauer Gloves — ${money(PRICES.Gloves)} each</h3><div class="grid cols-3">
+  return `<h3 style="margin-top:0;">Gloves — ${money(PRICES.Gloves)} each</h3><div class="grid cols-3">
     ${dsel('model','Model',Object.keys(GLOVE_CATALOG),'Select model')}
     ${dsel('color','Colour',colors,'Select colour',!colors.length)}
     ${dsel('size','Size',sizes,'Select size',!sizes.length)}
@@ -390,8 +389,8 @@ function gloveBuilder(){
 function addToCart(){
   dsync(); const d=draft; const qty=Math.max(1,parseInt(d.qty,10)||1); let item;
   if(shopCat==='Sticks'){
-    if(!d.brand||!d.model||!d.hand||!d.curve||!d.flex){ showToast('Choose brand, stick, hand, curve and flex'); return; }
-    item={ category:'Sticks', description:`${d.brand} ${d.model} — ${d.hand} ${d.curve} ${d.flex} flex`, details:{brand:d.brand,model:d.model,hand:d.hand,curve:d.curve,flex:d.flex} };
+    if(!d.model||!d.hand||!d.curve||!d.flex){ showToast('Choose stick, hand, curve and flex'); return; }
+    item={ category:'Sticks', description:`${d.model} — ${d.hand} ${d.curve} ${d.flex} flex`, details:{brand:STICK_BRAND_OF[d.model]||'',model:d.model,hand:d.hand,curve:d.curve,flex:d.flex} };
   } else if(shopCat==='Jerseys'){
     if(!d.style){ showToast('Choose a jersey style'); return; }
     if(!d.size){ showToast('Choose a size'); return; }
@@ -399,7 +398,7 @@ function addToCart(){
     item={ category:'Jerseys', description:`${d.style} Jersey — size ${d.size}${num?` · #${num}`:''}${nm?` · ${nm}`:''}`, details:{style:d.style,size:d.size,number:num,name:nm} };
   } else {
     if(!d.model||!d.color||!d.size){ showToast('Choose model, colour and size'); return; }
-    item={ category:'Gloves', description:`Bauer ${d.model} gloves — ${d.color} ${d.size}`, details:{brand:'Bauer',model:d.model,color:d.color,size:d.size} };
+    item={ category:'Gloves', description:`${d.model} gloves — ${d.color} ${d.size}`, details:{brand:'Bauer',model:d.model,color:d.color,size:d.size} };
   }
   item.quantity=qty; item.note=(d.notes||'').trim();
   cart.push(item); saveCart(); draft={}; showToast('Added to cart ✓'); logEvent('add_to_cart',{ error:item.description }); render();
@@ -772,10 +771,11 @@ async function downloadOrderList(){
 /* ---------- ADMIN: STICK INVENTORY ---------- */
 let invDraft={brand:'',model:'',hand:'',curve:'',flex:'',qty:'1'};
 function isync(){ document.querySelectorAll('[data-i]').forEach(el=>invDraft[el.dataset.i]=el.value); }
-function ichange(f){ isync(); const r={brand:['model','hand','curve','flex'],model:['hand','curve','flex'],hand:['curve','flex'],curve:['flex']}[f]; if(r) r.forEach(k=>invDraft[k]=''); render(); }
+function ichange(f){ isync(); const r={model:['hand','curve','flex'],hand:['curve','flex'],curve:['flex']}[f]; if(r) r.forEach(k=>invDraft[k]=''); render(); }
 async function addInventory(){
   isync(); const d=invDraft, q=Math.max(1,parseInt(d.qty,10)||1);
-  if(!d.brand||!d.model||!d.hand||!d.curve||!d.flex){ showToast('Pick brand, stick, hand, curve and flex'); return; }
+  if(!d.model||!d.hand||!d.curve||!d.flex){ showToast('Pick stick, hand, curve and flex'); return; }
+  d.brand = STICK_BRAND_OF[d.model]||'';
   const ex=stickInventory.find(v=>v.brand===d.brand&&v.model===d.model&&v.hand===d.hand&&v.curve===d.curve&&v.flex===d.flex);
   const r = ex ? await sb.from('stick_inventory').update({ quantity:ex.quantity+q, updated_at:new Date().toISOString() }).eq('id',ex.id)
                : await sb.from('stick_inventory').insert({ brand:d.brand, model:d.model, hand:d.hand, curve:d.curve, flex:d.flex, quantity:q });
@@ -790,15 +790,14 @@ function renderInventory(){
   return `<h2 class="section-title">Stick Inventory</h2>
   <p class="section-sub">Sticks you have on hand. On All Orders, matching orders show "Use stock" — it takes the stick out of this count and keeps it off the supplier list.</p>
   <div class="panel"><div class="grid cols-3">
-    ${isel('brand','Brand',STICK_BRANDS,'Select brand')}
-    ${isel('model','Stick',Object.keys(STICK_CATALOG).filter(k=>STICK_BRAND_OF[k]===v.brand),'Select stick',!v.brand)}
+    ${isel('model','Stick',Object.keys(STICK_CATALOG),'Select stick')}
     ${isel('hand','Hand',m?Object.keys(m):[],'Select hand',!m)}
     ${isel('curve','Curve',vc,'Select curve',!vc.length)}
     ${isel('flex','Flex',vf,'Select flex',!vf.length)}
     <div class="field"><label>Quantity</label><input data-i="qty" type="number" min="1" value="${esc(v.qty)}" onchange="isync()"></div></div>
     <button class="btn small" onclick="addInventory()">Add to Inventory</button></div>
-  <div class="panel"><div class="table-scroll"><table style="min-width:0"><thead><tr><th>Brand</th><th>Stick</th><th>Hand</th><th>Curve</th><th>Flex</th><th>On Hand</th><th></th></tr></thead><tbody>
-  ${stickInventory.map(i=>`<tr><td>${i.brand}</td><td>${i.model}</td><td>${i.hand}</td><td>${i.curve}</td><td>${i.flex}</td><td><input type="number" min="0" style="width:70px;padding:6px;border:1px solid var(--line);border-radius:6px;" value="${i.quantity}" onchange="setInvQty('${i.id}',this.value)"></td><td><button class="btn ghost small" onclick="delInv('${i.id}')">Remove</button></td></tr>`).join('')||'<tr><td colspan="7" class="hint">No sticks in inventory yet.</td></tr>'}
+  <div class="panel"><div class="table-scroll"><table style="min-width:0"><thead><tr><th>Stick</th><th>Hand</th><th>Curve</th><th>Flex</th><th>On Hand</th><th></th></tr></thead><tbody>
+  ${stickInventory.map(i=>`<tr><td>${i.model}</td><td>${i.hand}</td><td>${i.curve}</td><td>${i.flex}</td><td><input type="number" min="0" style="width:70px;padding:6px;border:1px solid var(--line);border-radius:6px;" value="${i.quantity}" onchange="setInvQty('${i.id}',this.value)"></td><td><button class="btn ghost small" onclick="delInv('${i.id}')">Remove</button></td></tr>`).join('')||'<tr><td colspan="6" class="hint">No sticks in inventory yet.</td></tr>'}
   </tbody></table></div></div>`;
 }
 
