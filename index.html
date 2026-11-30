@@ -246,8 +246,8 @@ async function doSignIn(){
   if(!name||!password){ setMsg('Enter your name and password.',true); return; }
   setMsg('Signing in…');
   const { data, error } = await sb.auth.signInWithPassword({ email:nameToEmail(name), password });
-  if(error){ setMsg('Name or password is incorrect.',true); return; }
-  await enterApp(data.session);
+  if(error){ setMsg('Name or password is incorrect.',true); logEvent('signin_failed',{ name:name }); return; }
+  await enterApp(data.session, false, name);
 }
 function showSignIn(){
   if(me){ signOut(); return; }
@@ -259,13 +259,14 @@ function closeSignIn(){
   document.getElementById('app').style.display='block';
   setMsg('');
 }
-async function enterApp(sess, silent){
+async function enterApp(sess, silent, typedName){
   const { data: profile, error } = await sb.from('profiles').select('*').eq('id', sess.user.id).single();
   if(error || !profile || !(profile.is_commissioner || profile.is_developer)){
     await sb.auth.signOut({ scope:'local' });
-    if(!silent) setMsg('That account does not have admin access.', true);
+    if(!silent){ setMsg('That account does not have admin access.', true); logEvent('signin_denied',{ name:typedName||'' }); }
     return;
   }
+  if(!silent) logEvent('signin_ok',{ name:profile.name||typedName||'' });
   session = sess; me = profile;
   closeSignIn();
   document.getElementById('userName').textContent = me.name || '';
@@ -903,38 +904,76 @@ function deviceOf(ua){
   const ver=(ua.match(/(?:Chrome|CriOS|Version|OS )[\/ ]?([\d_.]+)/)||[])[1]||'';
   return `${os} · ${br}${ver?' '+ver.replace(/_/g,'.').split('.').slice(0,2).join('.'):''}`;
 }
+let diagRange='24h';
+function setDiagRange(v){ diagRange=v; render(); }
+function diagSince(){
+  const now=Date.now();
+  if(diagRange==='1h') return now-3600000;
+  if(diagRange==='today'){ const d=new Date(); d.setHours(0,0,0,0); return d.getTime(); }
+  if(diagRange==='24h') return now-86400000;
+  return now-7*86400000;
+}
+// Per-person journey: how far each visitor got
+function journeys(list){
+  const m={};
+  list.forEach(e=>{
+    const k=e.visitor_id||e.session_id||'?';
+    const j=(m[k]=m[k]||{ key:k, first:e.created_at, last:e.created_at, step:1, items:[], ua:e.user_agent, name:'', phone:'', email:'', ordered:false, failed:false, ref:'' });
+    if(e.created_at<j.first) j.first=e.created_at; if(e.created_at>j.last) j.last=e.created_at;
+    if(e.stage==='add_to_cart'){ j.step=Math.max(j.step,2); if(e.error && !j.items.includes(e.error)) j.items.push(e.error); }
+    if(e.stage==='view_cart') j.step=Math.max(j.step,3);
+    if(e.stage==='place_click'){ j.step=Math.max(j.step,4); j.name=e.name||j.name; j.phone=e.phone||j.phone; j.email=e.email||j.email; if(e.attempt_id && ordersById[e.attempt_id]) j.ordered=true; }
+    if(e.stage==='success') j.ordered=true;
+    if(e.stage==='failed'||e.stage==='js_error') j.failed=true;
+    if(e.stage==='visit' && e.referrer) j.ref=e.referrer;
+    if(e.user_agent) j.ua=e.user_agent;
+  });
+  Object.values(m).forEach(j=>{ if(j.ordered) j.step=5; });
+  return Object.values(m);
+}
 function renderDiag(){
-  const ev=diagEvents, now=Date.now();
-  const within=(ms)=>ev.filter(e=>now-new Date(e.created_at).getTime()<ms);
-  const funnel=(list)=>{ const c=st=>list.filter(e=>e.stage===st).length;
-    return { people:new Set(list.filter(e=>e.visitor_id||e.stage==='visit').map(e=>e.visitor_id||e.session_id)).size, visits:new Set(list.filter(e=>e.stage==='visit').map(e=>e.session_id)).size, add:c('add_to_cart'), cart:c('view_cart'), click:c('place_click'), ok:c('success'), fail:c('failed'), val:c('validation_error'), js:c('js_error') }; };
-  const f24=funnel(within(86400000)), f7=funnel(ev);
+  const since=diagSince();
+  const ev=diagEvents.filter(e=>new Date(e.created_at).getTime()>=since && !/^signin_/.test(e.stage));
+  const J=journeys(ev);
+  const n=(min)=>J.filter(j=>j.step>=min).length;
+  const visitors=J.length, added=n(2), viewed=n(3), clicked=n(4), ordered=n(5);
+  const pct=(a,b)=>b?Math.round(a*100/b)+'%':'—';
+  const abandoned=J.filter(j=>j.step>=2 && j.step<5).sort((a,b)=>b.last.localeCompare(a.last));
   const lost=lostAttempts();
-  const problems=ev.filter(e=>['failed','js_error','validation_error'].includes(e.stage)).slice(0,40);
-  const row=(k,a,b)=>`<tr><td>${k}</td><td style="text-align:right;">${a}</td><td style="text-align:right;">${b}</td></tr>`;
+  const problems=diagEvents.filter(e=>['failed','js_error','validation_error'].includes(e.stage)).slice(0,40);
+  const stepLabel={2:'Added to cart, never opened the cart',3:'Opened the cart, never pressed Place Order',4:'Pressed Place Order but it did not go through'};
+  const bar=(label,count,of,color)=>`<div style="margin:8px 0;"><div class="row-flex" style="margin-bottom:3px;"><span>${label}</span><strong>${count} <span class="hint">(${pct(count,of)})</span></strong></div><div style="height:12px;background:#eceff3;border-radius:6px;overflow:hidden;"><div style="height:100%;width:${of?Math.round(count*100/of):0}%;background:${color};"></div></div></div>`;
+  // hourly table (last 24h within range)
+  const hours={}; ev.filter(e=>e.stage==='visit').forEach(e=>{ const d=new Date(e.created_at); const k=d.toLocaleDateString('en-CA',{month:'short',day:'numeric'})+' '+d.toLocaleTimeString('en-CA',{hour:'numeric',hour12:true}); (hours[k]=hours[k]||new Set()).add(e.visitor_id||e.session_id); });
+  const days={}; diagEvents.filter(e=>e.stage==='visit').forEach(e=>{ const d=new Date(e.created_at).toLocaleDateString('en-CA',{weekday:'short',month:'short',day:'numeric'}); (days[d]=days[d]||new Set()).add(e.visitor_id||e.session_id); });
+  const src={}; ev.filter(e=>e.stage==='visit').forEach(e=>{ let k='Direct / unknown'; try{ if(e.referrer) k=new URL(e.referrer).hostname.replace(/^www\./,''); }catch(x){} if(/FB_IAB|FBAN/.test(e.user_agent||'')) k=(k==='Direct / unknown'?'':k+' · ')+'Facebook app'; (src[k]=src[k]||new Set()).add(e.visitor_id||e.session_id); });
   return `<h2 class="section-title">Diagnostics</h2>
-  <p class="section-sub">Anonymous activity from the customer order page. Logging began when this version went live.</p>
+  <p class="section-sub">What visitors do on the order page: who arrives, who adds to their cart, and where they drop off. Your own admin activity isn't counted.</p>
+  <div class="cat-tabs" style="margin-bottom:12px;">${[['1h','Last hour'],['today','Today'],['24h','Last 24 hours'],['7d','Last 7 days']].map(([v,l])=>`<button class="${diagRange===v?'on':''}" onclick="setDiagRange('${v}')" style="padding:9px 16px;font-size:13px;">${l}</button>`).join('')}</div>
   ${lost.length?`<div class="panel" style="border:3px solid #c0392b;background:#fff1f1;"><h3 style="margin-top:0;color:#a80000;">&#9888; Possible lost orders (${lost.length})</h3>
     <p class="hint" style="margin-top:0;">Someone pressed Place Order but no order was saved. Their details and cart are below — you can create the order yourself.</p>
     ${lost.map(e=>`<div style="border-top:1px solid #e0b4b4;padding:10px 0;">
       <strong>${esc(e.name||'?')}</strong> · ${esc(e.phone||'')} · ${esc(e.email||'')} <span class="hint">· ${new Date(e.created_at).toLocaleString('en-CA')} · ${esc(deviceOf(e.user_agent))}</span>
       <div style="margin:4px 0;">${(e.cart||[]).map(c=>`<div>&bull; ${esc(c.description)} × ${c.quantity}${c.note?` <span class="hint">(${esc(c.note)})</span>`:''}</div>`).join('')}</div>
-      ${diagEvents.filter(x=>x.stage==='failed'&&x.session_id===e.session_id).slice(0,1).map(x=>`<div class="hint" style="color:#a80000;">Error: ${esc(x.error)}</div>`).join('')}
       <button class="btn small" onclick="recoverAttempt('${e.attempt_id}')">Create this order</button></div>`).join('')}</div>`
     :`<div class="panel" style="border:2px solid #1f9d55;background:#f0fbf4;"><strong>&#10003; No lost orders.</strong> <span class="hint">Every Place Order click in the last 7 days has a saved order.</span></div>`}
-  <div class="panel"><h3 style="margin-top:0;">Funnel</h3>
-    <table style="min-width:0"><thead><tr><th></th><th style="text-align:right;">Last 24 hours</th><th style="text-align:right;">Last 7 days</th></tr></thead><tbody>
-      ${row('<strong>Unique visitors</strong> (different people/devices)',f24.people,f7.people)}${row('Visits (sessions)',f24.visits,f7.visits)}${row('Items added to cart',f24.add,f7.add)}${row('Opened the cart',f24.cart,f7.cart)}
-      ${row('Pressed Place Order',f24.click,f7.click)}${row('<strong>Order saved</strong>',f24.ok,f7.ok)}
-      ${row('<span style="color:#a80000">Order failed</span>',f24.fail,f7.fail)}${row('Form errors (missing/invalid info)',f24.val,f7.val)}${row('Page errors',f24.js,f7.js)}
-    </tbody></table>
-    <div class="hint">Many visitors but few "Added to cart" means people aren't getting as far as ordering. Added to cart but no "Opened the cart" suggests they don't find the Cart tab. "Pressed Place Order" without "Order saved" is a failure.</div></div>
-  <div class="panel"><h3 style="margin-top:0;">Visitors per day</h3>
-    ${(()=>{ const days={}; ev.forEach(e=>{ if(e.stage!=='visit') return; const d=new Date(e.created_at).toLocaleDateString('en-CA',{weekday:'short',month:'short',day:'numeric'}); (days[d]=days[d]||{v:new Set(),s:new Set()}); days[d].v.add(e.visitor_id||e.session_id); days[d].s.add(e.session_id); });
-      const keys=Object.keys(days); return keys.length?`<table style="min-width:0"><thead><tr><th>Day</th><th style="text-align:right;">Unique visitors</th><th style="text-align:right;">Visits</th></tr></thead><tbody>${keys.map(k=>`<tr><td>${k}</td><td style="text-align:right;">${days[k].v.size}</td><td style="text-align:right;">${days[k].s.size}</td></tr>`).join('')}</tbody></table>`:'<div class="hint">No visits recorded yet.</div>'; })()}
-    ${(()=>{ const src={}; ev.filter(e=>e.stage==='visit').forEach(e=>{ let k='Direct / unknown'; try{ if(e.referrer) k=new URL(e.referrer).hostname.replace(/^www\./,''); }catch(x){} if(/FB_IAB|FBAN/.test(e.user_agent||'')) k=(k==='Direct / unknown'?'':k+' · ')+'Facebook app'; (src[k]=src[k]||new Set()).add(e.visitor_id||e.session_id); });
-      const ks=Object.keys(src); return ks.length?`<h3 style="margin:16px 0 6px;">Where they came from</h3><table style="min-width:0"><tbody>${ks.sort((a,b)=>src[b].size-src[a].size).map(k=>`<tr><td>${esc(k)}</td><td style="text-align:right;">${src[k].size}</td></tr>`).join('')}</tbody></table>`:''; })()}</div>
-  <div class="panel"><h3 style="margin-top:0;">Problems (${problems.length})</h3>
+  <div class="panel"><h3 style="margin-top:0;">The journey (${visitors} ${visitors===1?'person':'people'})</h3>
+    ${bar('Visited the site',visitors,visitors,'#9aa5b1')}
+    ${bar('Added something to their cart',added,visitors,'#4c8bf5')}
+    ${bar('Opened their cart',viewed,visitors,'#7a5af8')}
+    ${bar('Pressed Place Order',clicked,visitors,'#e6a100')}
+    ${bar('<strong>Order placed</strong>',ordered,visitors,'#1f9d55')}
+    <div class="hint" style="margin-top:12px;">${added?`Of ${added} who added to a cart, <strong>${ordered}</strong> ordered (${pct(ordered,added)}) and <strong>${abandoned.length}</strong> left without ordering.`:'Nobody has added to a cart in this period yet.'}</div></div>
+  <div class="panel"><h3 style="margin-top:0;">Left without ordering (${abandoned.length})</h3>
+    ${abandoned.length?abandoned.map(j=>`<div style="border-top:1px solid var(--line);padding:10px 0;">
+      <div class="row-flex"><strong>${esc(stepLabel[j.step]||'')}</strong><span class="hint">${new Date(j.last).toLocaleString('en-CA',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})} · ${esc(deviceOf(j.ua))}</span></div>
+      ${j.items.length?`<div style="margin:4px 0;">${j.items.map(x=>`<div>&bull; ${esc(x)}</div>`).join('')}</div>`:''}
+      ${(j.name||j.phone||j.email)?`<div class="hint">${esc(j.name)} · ${esc(j.phone)} · ${esc(j.email)}</div>`:'<div class="hint">No contact details — they hadn\'t entered any yet.</div>'}</div>`).join(''):'<div class="hint">Nobody yet.</div>'}</div>
+  <div class="grid cols-2">
+    <div class="panel"><h3 style="margin-top:0;">Visitors per hour</h3>${Object.keys(hours).length?`<table style="min-width:0"><tbody>${Object.keys(hours).map(k=>`<tr><td>${k}</td><td style="text-align:right;">${hours[k].size}</td></tr>`).join('')}</tbody></table>`:'<div class="hint">No visits in this period.</div>'}</div>
+    <div class="panel"><h3 style="margin-top:0;">Visitors per day</h3>${Object.keys(days).length?`<table style="min-width:0"><tbody>${Object.keys(days).map(k=>`<tr><td>${k}</td><td style="text-align:right;">${days[k].size}</td></tr>`).join('')}</tbody></table>`:'<div class="hint">No visits recorded yet.</div>'}
+      ${Object.keys(src).length?`<h3 style="margin:16px 0 6px;">Where they came from</h3><table style="min-width:0"><tbody>${Object.keys(src).sort((a,b)=>src[b].size-src[a].size).map(k=>`<tr><td>${esc(k)}</td><td style="text-align:right;">${src[k].size}</td></tr>`).join('')}</tbody></table>`:''}</div></div>
+  <div class="panel"><h3 style="margin-top:0;">Errors (${problems.length})</h3>
     ${problems.length?`<div class="table-scroll"><table style="min-width:600px"><thead><tr><th>When</th><th>Type</th><th>Detail</th><th>Device</th><th>Who</th></tr></thead><tbody>
     ${problems.map(e=>`<tr><td style="white-space:nowrap;">${new Date(e.created_at).toLocaleString('en-CA',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</td><td><span class="tag ${e.stage==='failed'?'warn':'dark'}">${e.stage}</span></td><td>${esc(e.error||'')}</td><td>${esc(deviceOf(e.user_agent))}</td><td>${esc(e.name||'')}</td></tr>`).join('')}</tbody></table></div>`:'<div class="hint">None.</div>'}</div>
   <button class="btn ghost small" onclick="clearDiag()">Clear log</button>`;
