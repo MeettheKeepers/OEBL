@@ -141,7 +141,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 // so a stale admin session left in someone's browser can't make orders fail with 401 errors.
 const sbPublic = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth:{ persistSession:false, autoRefreshToken:false, detectSessionInUrl:false, storageKey:'obl-public-anon' } });
 // >>> Set this to the Interac e-Transfer email customers should send payment to <<<
-const ETRANSFER_EMAIL = 'ottawaeastbeerleague@gmail.com';
+const ETRANSFER_EMAIL = 'pay@oblhockey.com';
 
 function slugName(n){ return (n||'').toLowerCase().trim().replace(/[^a-z0-9]/g,''); }
 function nameToEmail(n){ return slugName(n) + '@oebl.local'; }
