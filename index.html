@@ -222,7 +222,7 @@ function itemEta(i){
            : `Estimated delivery: ${L.min}–${L.max} business days after we place the supplier order`;
 }
 function cartEtaText(items){
-  const cats=new Set(items.map(x=>grp(x.category))); const lines=[];
+  const cats=new Set(items.filter(x=>!x.fromStock).map(x=>grp(x.category))); const lines=[];
   ['sg','j'].forEach(g=>{ if(!cats.has(g)) return; const L=LEAD[g], n=nextOrderLocal(g);
     lines.push(n ? `${L.label}: we place our next supplier order on ${fmtDay(n)}. Estimated delivery ${etaRange(n,g)} (${L.min}–${L.max} business days after ordering).`
                  : `${L.label}: estimated delivery is ${L.min}–${L.max} business days after we place the supplier order.`); });
@@ -323,7 +323,7 @@ async function refreshAdmin(){
 function who(i){ const o=ordersById[i.order_id]||{}; return { name:o.customer_name||'?', phone:o.customer_phone||'', email:o.customer_email||'' }; }
 /* ================= RENDER ================= */
 function tabsList(){
-  const t=[['shop','Shop'],['cart','Cart'],['lookup','Find My Order']];
+  const t=[['shop','Shop'],['stock','In Stock'],['cart','Cart'],['lookup','Find My Order']];
   if(isAdmin()) t.push(['aorders','All Orders'],['toorder','To Order'],['inventory','Inventory'],['customers','Customers'],['diag','Diagnostics'],['admins','Admins']);
   return t;
 }
@@ -331,7 +331,7 @@ function renderTabs(){
   document.getElementById('tabs').innerHTML = tabsList().map(([id,l])=>`<button class="${tab===id?'active':''}" onclick="goTab('${id}')">${l}${id==='cart'&&cart.length?`<span class="badge">${cart.length}</span>`:''}</button>`).join('');
 }
 function goTab(id){
-  tab=id; if(id==='cart' && cart.length) logEvent('view_cart');
+  tab=id; if(id==='stock') loadStock().then(()=>{ if(tab==='stock') render(); }); if(id==='cart' && cart.length) logEvent('view_cart');
   if(id==='diag') loadDiag().then(render);
   else if(id==='admins') loadAdmins().then(render);
   else if(['aorders','toorder','inventory','customers'].includes(id)) refreshAdmin().then(render);
@@ -341,7 +341,7 @@ function goTab(id){
 function render(){
   renderTabs();
   const m=document.getElementById('main');
-  m.innerHTML = ({shop:renderShop,cart:renderCart,aorders:renderAdminOrders,toorder:renderToOrder,inventory:renderInventory,customers:renderCustomers,diag:renderDiag,admins:renderAdmins,lookup:renderLookup}[tab]||renderShop)();
+  m.innerHTML = ({shop:renderShop,stock:renderStock,cart:renderCart,aorders:renderAdminOrders,toorder:renderToOrder,inventory:renderInventory,customers:renderCustomers,diag:renderDiag,admins:renderAdmins,lookup:renderLookup}[tab]||renderShop)();
 }
 /* ---------- SHOP ---------- */
 function opts(arr,cur,ph){ return `<option value="">${ph}</option>`+arr.map(v=>`<option value="${esc(v)}" ${cur===v?'selected':''}>${esc(v)}</option>`).join(''); }
@@ -429,6 +429,33 @@ function addToCart(){
   item.quantity=qty; item.note=(d.notes||'').trim();
   cart.push(item); saveCart(); draft={}; showToast('Added to cart ✓'); logEvent('add_to_cart',{ error:item.description }); render();
 }
+/* ---------- IN-STOCK STICKS ---------- */
+let stockList=[], stockLoaded=false;
+async function loadStock(){
+  try{ const { data, error } = await sbPublic.rpc('public_stick_stock'); if(error) throw error; stockList=data||[]; stockLoaded=true; }
+  catch(e){ stockLoaded=true; }
+}
+function stockInCart(id){ return cart.filter(x=>x.invId===id).reduce((a,x)=>a+x.quantity,0); }
+function renderStock(){
+  const rows=stockList.map(r=>({...r, avail:r.quantity-stockInCart(r.id)}));
+  return `<h2 class="section-title">Sticks In Stock</h2>
+  <p class="section-sub">Ready now — no supplier wait. ${money(PRICES.Sticks)} each. Add to your cart and they're reserved for you when you place your order.</p>
+  <div class="panel">${!stockLoaded?'<div class="empty">Loading…</div>':!rows.length?'<div class="empty">No sticks in stock right now. Check back soon, or order a custom stick from the Shop tab.</div>':
+  `<div class="table-scroll"><table style="min-width:0"><thead><tr><th>Stick</th><th>Hand</th><th>Curve</th><th>Flex</th><th>Available</th><th>Qty</th><th></th></tr></thead><tbody>
+  ${rows.map(r=>`<tr><td><strong>${esc(r.model)}</strong></td><td>${esc(r.hand)}</td><td>${esc(r.curve)}</td><td>${esc(r.flex)}</td><td>${r.avail}</td>
+   <td>${r.avail>0?`<select id="sq_${r.id}">${Array.from({length:r.avail},(_,i)=>`<option>${i+1}</option>`).join('')}</select>`:''}</td>
+   <td>${r.avail>0?`<button class="btn small" onclick="addStockToCart('${r.id}')">Add to Cart</button>`:'<span class="hint">All in your cart</span>'}</td></tr>`).join('')}
+  </tbody></table></div>`}</div>`;
+}
+function addStockToCart(id){
+  const r=stockList.find(x=>x.id===id); if(!r) return;
+  const el=document.getElementById('sq_'+id); const q=Math.max(1,parseInt(el&&el.value,10)||1);
+  if(q>r.quantity-stockInCart(id)){ showToast('Not enough in stock'); return; }
+  const ex=cart.find(x=>x.invId===id);
+  if(ex) ex.quantity+=q;
+  else cart.push({ category:'Sticks', description:`${r.model} — ${r.hand} ${r.curve} ${r.flex} flex (IN STOCK)`, details:{model:r.model,hand:r.hand,curve:r.curve,flex:r.flex,fromStock:true}, quantity:q, note:'', invId:id, fromStock:true });
+  saveCart(); showToast('Added to cart ✓'); logEvent('add_to_cart',{ error:r.model+' (in stock)' }); render();
+}
 function cartTotal(){ return cart.reduce((a,c)=>a+PRICES[c.category]*c.quantity,0); }
 function removeFromCart(i){ cart.splice(i,1); saveCart(); render(); }
 
@@ -494,14 +521,19 @@ async function placeOrder(){
     const note=(document.getElementById('orderNote')||{}).value||null;
     const orderId = genUUID();
     logEvent('place_click',{ attempt_id:orderId, name:c.name.trim(), phone:c.phone.trim(), email:c.email.trim(), cart:cart.map(x=>({category:x.category,description:x.description,details:x.details,quantity:x.quantity,note:x.note||''})) });
-    const { error } = await sbPublic.from('shop_orders').insert({ id:orderId, customer_name:c.name.trim(), customer_phone:c.phone.trim(), customer_email:c.email.trim(), customer_note:note });
-    if(error) throw new Error(error.message);
-    const rows = cart.map(x=>({ order_id:orderId, category:x.category, description:x.description, details:{...x.details, note:x.note||undefined}, quantity:x.quantity }));
-    const { error:e2 } = await sbPublic.from('shop_order_items').insert(rows);
-    if(e2){ throw new Error(e2.message); }
+    const { error } = await sbPublic.rpc('place_shop_order', { p_order_id:orderId, p_name:c.name.trim(), p_phone:c.phone.trim(), p_email:c.email.trim(), p_note:note||'',
+      p_items: cart.map(x=>({ category:x.category, description:x.description, details:{...x.details, note:x.note||undefined}, quantity:x.quantity, inv_id:x.invId||null })) });
+    if(error){
+      if(/OUT_OF_STOCK/.test(error.message||'')){
+        const m=(error.message.split('OUT_OF_STOCK:')[1]||'').trim();
+        cart=cart.filter(x=>!x.fromStock); saveCart(); loadStock();
+        throw new Error('Sorry, '+(m||'an in-stock stick')+' was just bought by someone else. We removed in-stock items from your cart — please review and try again');
+      }
+      throw new Error(error.message);
+    }
     lastOrder = { deadline:newDeadline(new Date()), eta:cartEtaText(cart), id:orderId, name:c.name.trim(), phone:c.phone.trim(), email:c.email.trim(), note:note||'', date:new Date(), count:cart.length, total:cartTotal(), items:cart.map(x=>({...x, price:PRICES[x.category]*x.quantity})) };
     logEvent('success',{ attempt_id:orderId, name:c.name.trim(), phone:c.phone.trim(), email:c.email.trim() });
-    cart=[]; saveCart(); orderError=''; loadBatch(); render();
+    cart=[]; saveCart(); orderError=''; loadBatch(); loadStock().then(render); render();
   }catch(e){
     logEvent('failed',{ error:(e&&e.message)||'unknown', name:c.name.trim(), phone:c.phone.trim(), email:c.email.trim() });
     orderError = 'Your order was NOT placed: '+(e && e.message ? e.message : 'unknown error')+'. Please try again, or contact us.';
@@ -1083,7 +1115,7 @@ function renderAdmins(){
 (async function init(){
   loadCart(); render();
   loadSettings().then(render);
-  loadBatch(); setInterval(loadBatch, 120000);
+  loadBatch(); setInterval(loadBatch, 120000); loadStock();
   try{ if(!sessionStorage.getItem('obl_visit_logged')){ sessionStorage.setItem('obl_visit_logged','1'); logEvent('visit'); } }catch(e){ logEvent('visit'); }
   const { data } = await sb.auth.getSession();
   if(data.session){ await enterApp(data.session, true); }
