@@ -120,6 +120,7 @@
     <img class="mini-badge" src="icon.png" alt="OBL">
     <div class="titlebox"><div class="t1">OBL ORDERS</div><div class="t2">OTTAWA BEER LEAGUE</div></div>
     <div class="batch" id="batchBar" style="display:none;"></div>
+    <div class="batch" id="jerseyBar" style="display:none;"></div>
     <nav class="tabs" id="tabs"></nav>
     <div class="user-chip" id="userName"></div>
     <button class="btn ghost small" id="adminBtn" onclick="showSignIn()">Admin</button>
@@ -235,21 +236,25 @@ async function loadSettings(){
 }
 
 /* ================= STICK ORDER COUNTDOWN ================= */
-let stickBatch = { count:0, target:50, loaded:false };
+let stickBatch = { count:0, target:50, loaded:false }, jerseyBatch = { count:0, target:25, loaded:false };
 async function loadBatch(){
-  try{
-    const { data } = await sbPublic.rpc('stick_batch_progress');
-    if(data){ stickBatch = { count:Number(data.count)||0, target:Number(data.target)||50, loaded:true }; }
-  }catch(e){}
+  try{ const { data } = await sbPublic.rpc('stick_batch_progress');
+    if(data){ stickBatch = { count:Number(data.count)||0, target:Number(data.target)||50, loaded:true }; } }catch(e){}
+  try{ const { data } = await sbPublic.rpc('jersey_batch_progress');
+    if(data){ jerseyBatch = { count:Number(data.count)||0, target:Number(data.target)||25, loaded:true }; } }catch(e){}
   renderBatch();
 }
-function renderBatch(){
-  const el=document.getElementById('batchBar'); if(!el || !stickBatch.loaded) return;
-  const { count, target } = stickBatch, left=Math.max(0,target-count), pct=Math.min(100,Math.round(count*100/target));
+function renderBar(id, B, icon, label, noun){
+  const el=document.getElementById(id); if(!el || !B.loaded) return;
+  const { count, target } = B, left=Math.max(0,target-count), pct=Math.min(100,Math.round(count*100/target));
   el.style.display='flex'; el.classList.toggle('full', count>=target);
-  el.innerHTML = `<div class="top"><span>&#127954; NEXT STICK ORDER</span><span class="num">${Math.min(count,target)} <span style="font-size:12px;font-family:Inter,sans-serif;">of ${target}</span></span></div>
+  el.innerHTML = `<div class="top"><span>${icon} ${label}</span><span class="num">${Math.min(count,target)} <span style="font-size:12px;font-family:Inter,sans-serif;">of ${target}</span></span></div>
     <div class="track"><div class="fill" style="width:${pct}%"></div></div>
-    <div class="sub">${count>=target?'Goal reached — we\'re placing the order!':`${left} more stick${left===1?'':'s'} until we place the order`}</div>`;
+    <div class="sub">${count>=target?'Goal reached — we\'re placing the order!':`${left} more ${noun}${left===1?'':'s'} until we place the order`}</div>`;
+}
+function renderBatch(){
+  renderBar('batchBar', stickBatch, '&#127954;', 'NEXT STICK ORDER', 'stick');
+  renderBar('jerseyBar', jerseyBatch, '&#128085;', 'NEXT JERSEY ORDER', 'jersey');
 }
 
 /* ================= STATE ================= */
@@ -784,10 +789,10 @@ async function clearNextOrderDate(g){
   if(error){ showToast('Failed: '+error.message); return; }
   nextOrderDates[g]=''; render();
 }
-async function saveBatchTarget(){
-  const v=parseInt(document.getElementById('batchTarget').value,10);
+async function saveBatchTarget(kind){
+  const v=parseInt(document.getElementById(kind==='jersey'?'jerseyTarget':'batchTarget').value,10);
   if(!v||v<1){ showToast('Enter a goal of 1 or more'); return; }
-  const { error } = await sb.from('shop_settings').upsert({ key:'stick_batch_target', value:String(v), updated_at:new Date().toISOString() });
+  const { error } = await sb.from('shop_settings').upsert({ key:(kind==='jersey'?'jersey_batch_target':'stick_batch_target'), value:String(v), updated_at:new Date().toISOString() });
   if(error){ showToast('Failed: '+error.message); return; }
   showToast('Goal saved ✓'); await loadBatch(); render();
 }
@@ -810,6 +815,11 @@ function renderToOrder(){
       <span class="hint">Goal:</span><input id="batchTarget" type="number" min="1" value="${stickBatch.target}" style="width:80px;padding:9px;border:1px solid var(--line);border-radius:8px;">
       <button class="btn small" onclick="saveBatchTarget()">Save goal</button></div>
     <div class="hint">Counts sticks in placed orders that aren't in stock and haven't been marked Ordered. It resets automatically when you mark them ordered, and drops if an order is removed. Everyone sees this in the top bar.</div></div>
+  <div class="panel" style="padding:16px;"><h3 style="margin-top:0;">Jersey order countdown</h3>
+    <div class="row-flex" style="justify-content:flex-start;gap:12px;">
+      <div><strong style="font-size:22px;">${jerseyBatch.count} of ${jerseyBatch.target}</strong> <span class="hint">jerseys (includes the 10 head start)</span></div>
+      <span class="hint">Goal:</span><input id="jerseyTarget" type="number" min="1" value="${jerseyBatch.target}" style="width:80px;padding:9px;border:1px solid var(--line);border-radius:8px;">
+      <button class="btn small" onclick="saveBatchTarget('jersey')">Save goal</button></div></div>
   <button class="btn small" style="margin-bottom:14px;" onclick="downloadOrderList()" ${list.length?'':'disabled'}>Download supplier list (Excel)</button>
   <div class="panel"><div class="table-scroll"><table style="min-width:0"><thead><tr><th>Category</th><th>Item</th><th>Qty</th><th>For</th></tr></thead><tbody>
   ${groups.map(g=>`<tr><td>${g.category}</td><td>${esc(g.description)}</td><td>${g.qty}</td><td>${esc(g.names.join(', '))}</td></tr>`).join('') || '<tr><td colspan="4" class="hint">Nothing to order.</td></tr>'}
