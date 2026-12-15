@@ -396,7 +396,7 @@ function stickBuilder(){
     ${dsel('curve','Curve',curves,'Select curve',!curves.length)}
     ${dsel('flex','Flex',flexes,'Select flex',!flexes.length)}
     ${dsel('colour','Colour',colours,'Select colour',!colours.length)}
-    ${qtyField()}</div>${notesField()}
+    ${qtyField()}</div>${colours.length?'<div class="contact-note" style="background:#fff8e1;border-color:#e0a800;">&#9888; <strong>Colour is not guaranteed.</strong> Colours depend on factory availability and may change. We\'ll contact you if your colour isn\'t available.</div>':''}${notesField()}
     <button class="btn" onclick="addToCart()">Add to Cart</button>`;
 }
 function jerseyBuilder(){
