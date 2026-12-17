@@ -384,12 +384,11 @@ function toggleStickMenu(e){ e.stopPropagation(); stickMenuOpen=!stickMenuOpen; 
 function pickStick(k){ stickMenuOpen=false; const h=document.querySelector('input[data-d="model"]'); if(h) h.value=k; draft.model=k; dchange('model'); }
 document.addEventListener('click',e=>{ if(stickMenuOpen && !e.target.closest('.cs')){ stickMenuOpen=false; render(); } });
 function stickBuilder(){
-  if(!STICKS_OPEN) return `<h3 style="margin-top:0;">Hockey Stick</h3><div style="background:#a80000;color:#fff;border-radius:12px;padding:20px;font-weight:700;font-size:16px;">&#128683; Stick orders are temporarily closed<div style="font-weight:600;margin-top:8px;font-size:15px;">We're waiting for our order to come in from the supplier. We'll update everyone shortly when orders are open.</div></div><p class="hint" style="margin-top:12px;">Sticks we already have on hand can still be bought from the <a href="#" onclick="goTab('stock');return false;">In Stock</a> tab.</p>`;
   const d=draft, m=STICK_CATALOG[d.model];
   const curves = m && d.hand ? Object.keys(m[d.hand]) : [];
   const flexes = m && d.hand && d.curve ? m[d.hand][d.curve] : [];
   const colours = (((STICK_COLOURS[d.model]||{})[d.hand]||{})[d.curve]||{})[d.flex]||[];
-  return `<h3 style="margin-top:0;">Hockey Stick — ${money(PRICES.Sticks)} each</h3><div class="grid cols-3">
+  return `<h3 style="margin-top:0;">Hockey Stick — ${money(PRICES.Sticks)} each</h3>${closedBanner()}<div class="grid cols-3">
     <div class="field"><label>Stick</label><div class="cs">
       <input type="hidden" data-d="model" value="${esc(d.model||'')}">
       <button type="button" class="cs-btn" onclick="toggleStickMenu(event)"><span>${esc(d.model||'Select stick')}</span><span>&#9662;</span></button>
@@ -400,8 +399,9 @@ function stickBuilder(){
     ${dsel('flex','Flex',flexes,'Select flex',!flexes.length)}
     ${dsel('colour','Colour',colours,'Select colour',!colours.length)}
     ${qtyField()}</div>${colours.length?'<div class="contact-note" style="background:#fff8e1;border-color:#e0a800;">&#9888; <strong>Colour is not guaranteed.</strong> Colours depend on factory availability and may change. We\'ll contact you if your colour isn\'t available.</div>':''}${notesField()}
-    <button class="btn" onclick="addToCart()">Add to Cart</button>`;
+    <button class="btn" onclick="addToCart()" ${STICKS_OPEN?'':'disabled style="opacity:.45;cursor:not-allowed;"'}>${STICKS_OPEN?'Add to Cart':'Ordering paused'}</button>`;
 }
+function closedBanner(){ return STICKS_OPEN?'':`<div style="background:#a80000;color:#fff;border-radius:12px;padding:16px 18px;margin-bottom:14px;font-weight:700;font-size:16px;">&#128683; Stick orders are temporarily closed<div style="font-weight:600;margin-top:6px;font-size:15px;">We're waiting for our order to come in from the supplier. We'll update everyone shortly when orders are open. You can still browse what's available.</div></div>`; }
 function jerseyBuilder(){
   return `<h3 style="margin-top:0;">Reversible Jersey — ${money(PRICES.Jerseys)} each</h3>
   <div class="field"><label>Style *</label><div class="grid cols-2">
@@ -457,15 +457,16 @@ function stockInCart(id){ return cart.filter(x=>x.invId===id).reduce((a,x)=>a+x.
 function renderStock(){
   const rows=stockList.map(r=>({...r, avail:r.quantity-stockInCart(r.id)}));
   return `<h2 class="section-title">Sticks In Stock</h2>
-  <p class="section-sub">Ready now — no supplier wait. ${money(PRICES.Sticks)} each. Add to your cart and they're reserved for you when you place your order.</p>
+  ${closedBanner()}<p class="section-sub">Ready now — no supplier wait. ${money(PRICES.Sticks)} each. Add to your cart and they're reserved for you when you place your order.</p>
   <div class="panel">${!stockLoaded?'<div class="empty">Loading…</div>':!rows.length?'<div class="empty">No sticks in stock right now. Check back soon, or order a custom stick from the Shop tab.</div>':
   `<div class="table-scroll"><table style="min-width:0"><thead><tr><th>Stick</th><th>Hand</th><th>Curve</th><th>Flex</th><th>Colour</th><th>Available</th><th>Qty</th><th></th></tr></thead><tbody>
   ${rows.map(r=>`<tr><td><strong>${esc(r.model)}</strong></td><td>${esc(r.hand)}</td><td>${esc(r.curve)}</td><td>${esc(r.flex)}</td><td>${esc(r.colour||'—')}</td><td>${r.avail}</td>
-   <td>${r.avail>0?`<select id="sq_${r.id}">${Array.from({length:r.avail},(_,i)=>`<option>${i+1}</option>`).join('')}</select>`:''}</td>
-   <td>${r.avail>0?`<button class="btn small" onclick="addStockToCart('${r.id}')">Add to Cart</button>`:'<span class="hint">All in your cart</span>'}</td></tr>`).join('')}
+   <td>${r.avail>0&&STICKS_OPEN?`<select id="sq_${r.id}">${Array.from({length:r.avail},(_,i)=>`<option>${i+1}</option>`).join('')}</select>`:''}</td>
+   <td>${r.avail>0?(STICKS_OPEN?`<button class="btn small" onclick="addStockToCart('${r.id}')">Add to Cart</button>`:'<span class="hint">Ordering paused</span>'):'<span class="hint">All in your cart</span>'}</td></tr>`).join('')}
   </tbody></table></div>`}</div>`;
 }
 function addStockToCart(id){
+  if(!STICKS_OPEN){ showToast(STICKS_CLOSED_MSG); return; }
   const r=stockList.find(x=>x.id===id); if(!r) return;
   const el=document.getElementById('sq_'+id); const q=Math.max(1,parseInt(el&&el.value,10)||1);
   if(q>r.quantity-stockInCart(id)){ showToast('Not enough in stock'); return; }
@@ -533,7 +534,7 @@ async function placeOrder(){
   if(!c.name.trim()) return fail('Enter your name');
   if(c.phone.replace(/\D/g,'').length<10) return fail('Enter a valid phone number');
   if(!/^\S+@\S+\.\S+$/.test(c.email.trim())) return fail('Enter a valid email');
-  if(!STICKS_OPEN && cart.some(x=>x.category==='Sticks'&&!x.fromStock)) return fail(STICKS_CLOSED_MSG+' Please remove the stick(s) from your cart to continue.');
+  if(!STICKS_OPEN && cart.some(x=>x.category==='Sticks')) return fail(STICKS_CLOSED_MSG+' Please remove the stick(s) from your cart to continue.');
   orderError='';
   const btn=document.getElementById('placeBtn'); if(btn){ btn.disabled=true; btn.textContent='Placing order…'; }
   try{
